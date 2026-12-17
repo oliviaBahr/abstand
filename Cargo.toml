@@ -8,3 +8,8 @@ authors = ["@bennobuilder"]
 license = "AGPL-3.0-only"
 edition = "2021"
 repository = "https://github.com/builder-group/abstand"
+
+# Command Line Tools do not ship xcodebuild, so swift-rs 1.0.9 misses the
+# SwiftPM Products/ layout and the static archives. This copy falls back to sw_vers.
+[patch.crates-io]
+swift-rs = { path = "vendor/swift-rs" }

@@ -10,9 +10,9 @@ use ffi::{
     abstand_macos_apply_window_normal_level, abstand_macos_apply_window_normal_overlay_behavior,
     abstand_macos_apply_window_opaque_background,
     abstand_macos_apply_window_screen_overlay_behavior,
-    abstand_macos_apply_window_screen_saver_level, abstand_macos_get_small_system_font_size,
-    abstand_macos_get_system_font_size, abstand_macos_is_app_running,
-    abstand_macos_request_app_quit,
+    abstand_macos_apply_window_screen_saver_level, abstand_macos_force_app_quit,
+    abstand_macos_get_small_system_font_size, abstand_macos_get_system_font_size,
+    abstand_macos_is_app_running, abstand_macos_request_app_quit,
 };
 #[cfg(target_os = "macos")]
 use swift_rs::{Int, SRString};
@@ -296,27 +296,11 @@ pub fn is_app_running(bundle_identifier: &str, excluded_pid: u32) -> bool {
 ///
 /// The result reports whether macOS accepted at least one graceful termination request.
 pub fn request_app_quit(bundle_identifier: &str) -> AppQuitRequestResult {
-    let bundle_identifier = bundle_identifier.trim();
-    if bundle_identifier.is_empty() {
-        return AppQuitRequestResult::Failed;
-    }
-
     #[cfg(target_os = "macos")]
     {
-        let bundle_identifier: SRString = bundle_identifier.into();
-        let result = unsafe { abstand_macos_request_app_quit(&bundle_identifier) };
-
-        if result < 0 {
-            return AppQuitRequestResult::Failed;
-        }
-
-        if result == 0 {
-            return AppQuitRequestResult::NotRunning;
-        }
-
-        return AppQuitRequestResult::Requested {
-            process_count: result as u32,
-        };
+        return request_app_quit_with(bundle_identifier, |bundle_identifier| unsafe {
+            abstand_macos_request_app_quit(bundle_identifier)
+        });
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -324,6 +308,54 @@ pub fn request_app_quit(bundle_identifier: &str) -> AppQuitRequestResult {
         let _ = bundle_identifier;
         return AppQuitRequestResult::Unsupported;
     }
+}
+
+/// Force-quits running app processes with the bundle identifier.
+///
+/// The result reports whether macOS accepted at least one force-quit signal.
+/// This does not ask the app to exit, so unsaved work is discarded.
+pub fn force_app_quit(bundle_identifier: &str) -> AppQuitRequestResult {
+    #[cfg(target_os = "macos")]
+    {
+        return request_app_quit_with(bundle_identifier, |bundle_identifier| unsafe {
+            abstand_macos_force_app_quit(bundle_identifier)
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bundle_identifier;
+        return AppQuitRequestResult::Unsupported;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn request_app_quit_with(
+    bundle_identifier: &str,
+    request: impl FnOnce(&SRString) -> i32,
+) -> AppQuitRequestResult {
+    let bundle_identifier = bundle_identifier.trim();
+    if bundle_identifier.is_empty() {
+        return AppQuitRequestResult::Failed;
+    }
+
+    let bundle_identifier: SRString = bundle_identifier.into();
+    return app_quit_result_from_count(request(&bundle_identifier));
+}
+
+#[cfg(target_os = "macos")]
+fn app_quit_result_from_count(result: i32) -> AppQuitRequestResult {
+    if result < 0 {
+        return AppQuitRequestResult::Failed;
+    }
+
+    if result == 0 {
+        return AppQuitRequestResult::NotRunning;
+    }
+
+    return AppQuitRequestResult::Requested {
+        process_count: result as u32,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

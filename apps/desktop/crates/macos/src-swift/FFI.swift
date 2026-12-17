@@ -134,6 +134,34 @@ public func abstandMacosRequestAppQuit(
     return requestedQuitCount
 }
 
+@_cdecl("abstand_macos_force_app_quit")
+public func abstandMacosForceAppQuit(
+    bundleIdentifier: SRString
+) -> Int32 {
+    let bundleIdentifier = bundleIdentifier.toString()
+    let runningApps =
+        NSRunningApplication
+        .runningApplications(withBundleIdentifier: bundleIdentifier)
+        .filter { app in !app.isTerminated }
+
+    if runningApps.isEmpty {
+        return 0
+    }
+
+    var forcedQuitCount: Int32 = 0
+    for app in runningApps {
+        if app.forceTerminate() {
+            forcedQuitCount += 1
+        }
+    }
+
+    if forcedQuitCount == 0 {
+        return -1
+    }
+
+    return forcedQuitCount
+}
+
 @_cdecl("abstand_macos_apply_status_item_appearance")
 public func abstandMacosApplyStatusItemAppearance(
     statusItemPtr: Int,

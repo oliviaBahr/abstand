@@ -90,7 +90,23 @@ pub async fn quit_blocked_app_by_bundle_id(
             return Err("Cannot quit Abstand".to_string());
         }
 
-        let result = abstand_macos::request_app_quit(bundle_id);
+        let graceful = abstand_macos::request_app_quit(bundle_id);
+        // Note: Some apps accept terminate() and then ignore it. Others reject it outright.
+        // Force-quit uses the same bundle id, so the fallback stays generic.
+        let (result, waiting_for_graceful_quit) = match graceful {
+            abstand_macos::AppQuitRequestResult::Failed => {
+                log::warn!(
+                    target: LOG_TARGET,
+                    "graceful quit was rejected, forcing app quit: {}",
+                    bundle_id
+                );
+                (abstand_macos::force_app_quit(bundle_id), false)
+            }
+            other => (
+                other,
+                matches!(other, abstand_macos::AppQuitRequestResult::Requested { .. }),
+            ),
+        };
         if matches!(
             result,
             abstand_macos::AppQuitRequestResult::NotRunning
@@ -98,7 +114,7 @@ pub async fn quit_blocked_app_by_bundle_id(
         ) {
             // Note: terminate() only confirms the quit request was accepted.
             // Clear the overlay after the process actually exits.
-            watch_blocked_app_quit(app, bundle_id.to_string());
+            watch_blocked_app_quit(app, bundle_id.to_string(), waiting_for_graceful_quit);
         }
 
         return Ok(result.into());
@@ -107,10 +123,16 @@ pub async fn quit_blocked_app_by_bundle_id(
     .map_err(|error| error.to_string())?;
 }
 
-fn watch_blocked_app_quit(app: AppHandle, bundle_id: String) {
+fn watch_blocked_app_quit(app: AppHandle, bundle_id: String, waiting_for_graceful_quit: bool) {
     tauri::async_runtime::spawn(async move {
         let own_pid = std::process::id();
         let started_at = Instant::now();
+        let mut forced = !waiting_for_graceful_quit;
+        let mut deadline = if waiting_for_graceful_quit {
+            APP_QUIT_WATCH_TIMEOUT
+        } else {
+            APP_FORCE_QUIT_WATCH_TIMEOUT
+        };
 
         loop {
             if !abstand_macos::is_app_running(&bundle_id, own_pid) {
@@ -118,7 +140,49 @@ fn watch_blocked_app_quit(app: AppHandle, bundle_id: String) {
                 return;
             }
 
-            if started_at.elapsed() >= APP_QUIT_WATCH_TIMEOUT {
+            if !forced && started_at.elapsed() >= APP_QUIT_WATCH_TIMEOUT {
+                log::warn!(
+                    target: LOG_TARGET,
+                    "graceful quit timed out, forcing app quit: {}",
+                    bundle_id
+                );
+                let bundle_id_for_force = bundle_id.clone();
+                let force_result = tauri::async_runtime::spawn_blocking(move || {
+                    return abstand_macos::force_app_quit(&bundle_id_for_force);
+                })
+                .await;
+                forced = true;
+                deadline = APP_QUIT_WATCH_TIMEOUT + APP_FORCE_QUIT_WATCH_TIMEOUT;
+
+                let force_accepted = match force_result {
+                    Ok(
+                        abstand_macos::AppQuitRequestResult::NotRunning
+                        | abstand_macos::AppQuitRequestResult::Requested { .. },
+                    ) => true,
+                    Ok(result) => {
+                        log::warn!(
+                            target: LOG_TARGET,
+                            "force quit failed for {}: {result:?}",
+                            bundle_id
+                        );
+                        false
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            target: LOG_TARGET,
+                            "force quit task failed for {}: {error}",
+                            bundle_id
+                        );
+                        false
+                    }
+                };
+                if !force_accepted {
+                    let _ = BlockedAppQuitTimedOutEvent { bundle_id }.emit(&app);
+                    return;
+                }
+            }
+
+            if started_at.elapsed() >= deadline {
                 log::warn!(
                     target: LOG_TARGET,
                     "timed out waiting for app quit: {}",
@@ -135,6 +199,7 @@ fn watch_blocked_app_quit(app: AppHandle, bundle_id: String) {
 
 const APP_QUIT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 const APP_QUIT_WATCH_TIMEOUT: Duration = Duration::from_secs(5);
+const APP_FORCE_QUIT_WATCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase", tag = "status")]
