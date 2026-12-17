@@ -10,6 +10,7 @@ use super::{
         WriteIntentionBlockInput, WriteIntentionConditionInput, WriteIntentionInput,
     },
 };
+use crate::common::time::WeekdayMask;
 use block_policy::{BlockPolicySubject, BlockPolicyTarget};
 use serde::Serialize;
 use sqlx::{Pool, Sqlite};
@@ -275,10 +276,94 @@ fn active_end_weakening_reason(
 
     return match (current_end_at, proposed_end_at) {
         (Some(current_end_at), Some(proposed_end_at)) if proposed_end_at < current_end_at => {
-            Some(IntentionWeakeningReason::ShortensEnd)
+            // An added schedule can make the earliest end sooner while every existing window
+            // still blocks at least as much. That is a stricter intention, not a shorter one.
+            if schedule_windows_are_covered(&current.conditions, &proposed.conditions) {
+                None
+            } else {
+                Some(IntentionWeakeningReason::ShortensEnd)
+            }
         }
         (Some(_), None) => Some(IntentionWeakeningReason::RemovesAutomaticEnd),
         _ => None,
+    };
+}
+
+struct ScheduleWindow {
+    start_ms: i32,
+    end_ms: i32,
+    weekdays_mask: Option<WeekdayMask>,
+}
+
+fn schedule_windows_are_covered(
+    current: &[IntentionCondition],
+    proposed: &[WriteIntentionConditionInput],
+) -> bool {
+    let current_windows = schedule_windows(
+        current
+            .iter()
+            .map(|condition| (&condition.transition, &condition.rule)),
+    );
+    if current_windows.is_empty() {
+        return false;
+    }
+
+    let proposed_windows = schedule_windows(
+        proposed
+            .iter()
+            .map(|condition| (&condition.transition, &condition.rule)),
+    );
+    return current_windows.iter().all(|current_window| {
+        proposed_windows
+            .iter()
+            .any(|proposed_window| proposed_window.covers(current_window))
+    });
+}
+
+fn schedule_windows<'a, I>(conditions: I) -> Vec<ScheduleWindow>
+where
+    I: IntoIterator<Item = (&'a IntentionConditionTransition, &'a IntentionConditionRule)>,
+{
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for (transition, rule) in conditions {
+        let IntentionConditionRule::Schedule(rule) = rule else {
+            continue;
+        };
+        let window_edge = (
+            rule.time_of_day_ms.as_millis_since_midnight(),
+            rule.weekdays_mask.clone(),
+        );
+        match transition {
+            IntentionConditionTransition::Start => starts.push(window_edge),
+            IntentionConditionTransition::End => ends.push(window_edge),
+        }
+    }
+
+    return starts
+        .into_iter()
+        .zip(ends)
+        .map(|((start_ms, weekdays_mask), (end_ms, _))| ScheduleWindow {
+            start_ms,
+            end_ms,
+            weekdays_mask,
+        })
+        .collect();
+}
+
+impl ScheduleWindow {
+    fn covers(&self, other: &ScheduleWindow) -> bool {
+        return self.start_ms <= other.start_ms
+            && self.end_ms >= other.end_ms
+            && weekdays_cover(&self.weekdays_mask, &other.weekdays_mask);
+    }
+}
+
+fn weekdays_cover(covering: &Option<WeekdayMask>, covered: &Option<WeekdayMask>) -> bool {
+    return match (covering, covered) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(covering), Some(covered)) => covered.as_bits() & !covering.as_bits() == 0,
     };
 }
 
@@ -464,6 +549,117 @@ mod tests {
             },
         },
     };
+
+    #[test]
+    fn adding_a_schedule_block_does_not_shorten_the_end() {
+        let started_at = local_noon();
+        let current = intention_with_schedules(vec![(hour_ms(9), hour_ms(17))]);
+        let proposed = write_intention_with_schedules(vec![
+            (hour_ms(9), hour_ms(17)),
+            (hour_ms(12), hour_ms(13)),
+        ]);
+
+        assert_eq!(
+            active_end_weakening_reason(&current, &proposed, started_at),
+            None
+        );
+    }
+
+    #[test]
+    fn shortening_a_schedule_end_is_still_weakening() {
+        let started_at = local_noon();
+        let current = intention_with_schedules(vec![(hour_ms(9), hour_ms(17))]);
+        let proposed = write_intention_with_schedules(vec![(hour_ms(9), hour_ms(16))]);
+
+        assert_eq!(
+            active_end_weakening_reason(&current, &proposed, started_at),
+            Some(IntentionWeakeningReason::ShortensEnd)
+        );
+    }
+
+    fn local_noon() -> i64 {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        return crate::common::time::local_unix_ms_from_date_and_time(date, &hour_time(12))
+            .unwrap();
+    }
+
+    fn hour_ms(hour: i32) -> i32 {
+        return hour * 60 * 60 * 1000;
+    }
+
+    fn hour_time(hour: i32) -> crate::common::time::TimeOnly {
+        return crate::common::time::TimeOnly::from_millis_since_midnight(hour_ms(hour)).unwrap();
+    }
+
+    fn intention_with_schedules(windows: Vec<(i32, i32)>) -> Intention {
+        return Intention {
+            id: 1,
+            name: "Test".to_string(),
+            behavior: crate::modules::intentions::intention::IntentionBehavior::Break,
+            conditions: schedule_conditions(windows),
+            paused_at: None,
+            resumed_at: None,
+            updated_at: 0,
+            created_at: 0,
+        };
+    }
+
+    fn write_intention_with_schedules(windows: Vec<(i32, i32)>) -> WriteIntentionInput {
+        return WriteIntentionInput {
+            name: "Test".to_string(),
+            behavior: WriteIntentionBehaviorInput::Block(write_block(
+                IntentionBlockScope::BlockTargets,
+                Vec::new(),
+            )),
+            conditions: schedule_conditions(windows)
+                .into_iter()
+                .map(|condition| WriteIntentionConditionInput {
+                    transition: condition.transition,
+                    rule: condition.rule,
+                })
+                .collect(),
+        };
+    }
+
+    fn schedule_conditions(windows: Vec<(i32, i32)>) -> Vec<IntentionCondition> {
+        let mut conditions = Vec::new();
+        for (index, (start_ms, end_ms)) in windows.into_iter().enumerate() {
+            let id = (index as i64) * 2;
+            conditions.push(schedule_condition(
+                id + 1,
+                IntentionConditionTransition::Start,
+                start_ms,
+            ));
+            conditions.push(schedule_condition(
+                id + 2,
+                IntentionConditionTransition::End,
+                end_ms,
+            ));
+        }
+        return conditions;
+    }
+
+    fn schedule_condition(
+        id: i64,
+        transition: IntentionConditionTransition,
+        time_ms: i32,
+    ) -> IntentionCondition {
+        return IntentionCondition {
+            id,
+            transition,
+            rule: IntentionConditionRule::Schedule(
+                crate::modules::intentions::intention::IntentionConditionScheduleRule {
+                    time_of_day_ms: crate::common::time::TimeOnly::from_millis_since_midnight(
+                        time_ms,
+                    )
+                    .unwrap(),
+                    weekdays_mask: None,
+                },
+            ),
+            updated_at: 0,
+            created_at: 0,
+        };
+    }
 
     #[test]
     fn adding_allow_exception_weakens_block_target_scope() {

@@ -1,7 +1,7 @@
 use super::{
     edit_policy,
     intention::{
-        Intention, IntentionBlockScope, IntentionBlockTargetAction,
+        Intention, IntentionBehavior, IntentionBlockScope, IntentionBlockTargetAction,
         IntentionConditionAfterTransitionRule, IntentionConditionDateTimeRule,
         IntentionConditionRule, IntentionConditionScheduleRule, IntentionConditionTransition,
         IntentionEnforcementMode, IntentionSession,
@@ -28,7 +28,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
 #[tauri::command]
@@ -313,10 +313,63 @@ pub async fn start_intention(
     runtime_state: State<'_, IntentionRuntimeState>,
     intention_id: i64,
 ) -> Result<IntentionSession, String> {
-    return runtime_state
+    let session = runtime_state
         .start_intention(&app, intention_id)
         .await
-        .map_err(|error| error.to_string());
+        .map_err(|error| error.to_string())?;
+    // The page button starts a block to try it. Quit selected apps now, including helpers
+    // that live inside the blocked bundle, instead of waiting for a later focus event.
+    let pool = app.state::<DatabaseState>().pool.clone();
+    quit_blocked_apps_for_started_intention(&app, &pool, intention_id).await;
+    return Ok(session);
+}
+
+async fn quit_blocked_apps_for_started_intention(
+    app: &AppHandle,
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    intention_id: i64,
+) {
+    let intention = match IntentionRepository::get_by_id(pool, intention_id).await {
+        Ok(intention) => intention,
+        Err(error) => {
+            log::warn!(
+                target: LOG_TARGET,
+                "could not load intention {} to quit blocked apps: {}",
+                intention_id,
+                error
+            );
+            return;
+        }
+    };
+    let Some(intention) = intention else {
+        return;
+    };
+    let IntentionBehavior::Block(block) = intention.behavior else {
+        return;
+    };
+    if block.scope != IntentionBlockScope::BlockTargets {
+        return;
+    }
+
+    for target in block.app_targets {
+        if target.action != IntentionBlockTargetAction::Block {
+            continue;
+        }
+        let Some(bundle_id) = target.app.bundle_id else {
+            continue;
+        };
+        if let Err(error) =
+            crate::modules::blocking::commands::request_blocked_app_quit(app.clone(), bundle_id)
+                .await
+        {
+            log::warn!(
+                target: LOG_TARGET,
+                "failed to quit a blocked app for intention {}: {}",
+                intention_id,
+                error
+            );
+        }
+    }
 }
 
 #[tauri::command]

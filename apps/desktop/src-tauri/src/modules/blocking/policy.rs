@@ -87,6 +87,9 @@ fn evaluate_target(
     target: &ObservedTarget,
     active_blocks: &[ActiveBlockIntention],
 ) -> BlockingPolicyDecision {
+    let hosted_target = resolve_hosted_app_target(target, active_blocks);
+    let target = hosted_target.as_ref().unwrap_or(target);
+
     // Note: Whole-device blocks represent the broadest active boundary, so they take priority
     // over target-specific app and website blocks
     if let Some(intention) = active_blocks
@@ -103,6 +106,41 @@ fn evaluate_target(
     }
 
     return BlockingPolicyDecision::Allowed;
+}
+
+/// Helpers inside a blocked app, such as Steam Helper, count as that app.
+fn resolve_hosted_app_target(
+    target: &ObservedTarget,
+    active_blocks: &[ActiveBlockIntention],
+) -> Option<ObservedTarget> {
+    let bundle_id = target.app_bundle_id.as_deref()?;
+    let is_listed = active_blocks.iter().any(|intention| {
+        intention
+            .block
+            .app_targets
+            .iter()
+            .any(|app_target| app_target.app.bundle_id.as_deref() == Some(bundle_id))
+    });
+    if is_listed {
+        return None;
+    }
+
+    for intention in active_blocks {
+        for app_target in &intention.block.app_targets {
+            let Some(host_bundle_id) = app_target.app.bundle_id.as_deref() else {
+                continue;
+            };
+            if !abstand_macos::app_is_hosted_by(bundle_id, host_bundle_id) {
+                continue;
+            }
+
+            let mut resolved = target.clone();
+            resolved.app_bundle_id = Some(host_bundle_id.to_string());
+            return Some(resolved);
+        }
+    }
+
+    return None;
 }
 
 fn blocked_decision(

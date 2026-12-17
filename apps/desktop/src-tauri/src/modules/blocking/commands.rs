@@ -80,6 +80,13 @@ pub async fn quit_blocked_app_by_bundle_id(
     app: AppHandle,
     bundle_id: String,
 ) -> Result<QuitBlockedAppByBundleIdResult, String> {
+    return request_blocked_app_quit(app, bundle_id).await;
+}
+
+pub(crate) async fn request_blocked_app_quit(
+    app: AppHandle,
+    bundle_id: String,
+) -> Result<QuitBlockedAppByBundleIdResult, String> {
     return tauri::async_runtime::spawn_blocking(move || {
         let bundle_id = bundle_id.trim();
         if bundle_id.is_empty() {
@@ -90,6 +97,7 @@ pub async fn quit_blocked_app_by_bundle_id(
             return Err("Cannot quit Abstand".to_string());
         }
 
+        log::info!(target: LOG_TARGET, "quitting blocked app {}", bundle_id);
         let graceful = abstand_macos::request_app_quit(bundle_id);
         // Note: Some apps accept terminate() and then ignore it. Others reject it outright.
         // Force-quit uses the same bundle id, so the fallback stays generic.
@@ -198,7 +206,8 @@ fn watch_blocked_app_quit(app: AppHandle, bundle_id: String, waiting_for_gracefu
 }
 
 const APP_QUIT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
-const APP_QUIT_WATCH_TIMEOUT: Duration = Duration::from_secs(5);
+// Some apps accept terminate() and keep running. Escalate before the quit looks stuck.
+const APP_QUIT_WATCH_TIMEOUT: Duration = Duration::from_secs(1);
 const APP_FORCE_QUIT_WATCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]

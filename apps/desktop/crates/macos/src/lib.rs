@@ -4,8 +4,8 @@ use std::ffi::c_void;
 mod ffi;
 #[cfg(target_os = "macos")]
 use ffi::{
-    abstand_macos_activate_app_by_pid, abstand_macos_apply_status_item_appearance,
-    abstand_macos_apply_window_floating_level,
+    abstand_macos_activate_app_by_pid, abstand_macos_app_is_hosted_by,
+    abstand_macos_apply_status_item_appearance, abstand_macos_apply_window_floating_level,
     abstand_macos_apply_window_floating_overlay_behavior, abstand_macos_apply_window_liquid_glass,
     abstand_macos_apply_window_normal_level, abstand_macos_apply_window_normal_overlay_behavior,
     abstand_macos_apply_window_opaque_background,
@@ -288,6 +288,31 @@ pub fn is_app_running(bundle_identifier: &str, excluded_pid: u32) -> bool {
     {
         let _ = bundle_identifier;
         let _ = excluded_pid;
+        return false;
+    }
+}
+
+/// Returns whether `bundle_identifier` is a helper bundled inside `host_bundle_identifier`.
+pub fn app_is_hosted_by(bundle_identifier: &str, host_bundle_identifier: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let bundle_identifier = bundle_identifier.trim();
+        let host_bundle_identifier = host_bundle_identifier.trim();
+        if bundle_identifier.is_empty() || host_bundle_identifier.is_empty() {
+            return false;
+        }
+
+        let bundle_identifier: SRString = bundle_identifier.into();
+        let host_bundle_identifier: SRString = host_bundle_identifier.into();
+        return unsafe {
+            abstand_macos_app_is_hosted_by(&bundle_identifier, &host_bundle_identifier)
+        };
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bundle_identifier;
+        let _ = host_bundle_identifier;
         return false;
     }
 }
