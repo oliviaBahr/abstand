@@ -33,20 +33,7 @@ export class NewBlockIntentionCx {
 			return Err({ code: 'createFailed', message: intentionErr });
 		}
 
-		if (this.shouldStartNow()) {
-			const [isStartOk, startErr] = await this.intentionsCx.start(intention.id);
-			if (!isStartOk) {
-				return Err({ code: 'startFailed', message: startErr, intention });
-			}
-		}
-
 		return Ok(intention);
-	}
-
-	public shouldStartNow(): boolean {
-		return this.formCx.$form.fields.conditions
-			.get()
-			.some((condition) => condition.transition === 'start' && condition.mode === 'now');
 	}
 
 	private getTemplateFormData(intention: specta.Intention): TBlockIntentionFormData | undefined {

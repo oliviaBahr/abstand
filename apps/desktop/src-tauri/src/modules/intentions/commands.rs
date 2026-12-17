@@ -357,6 +357,22 @@ pub async fn stop_intention(
         .map_err(|error| error.to_string());
 }
 
+/// Stops a running Intention without enforcement.
+///
+/// The intention page uses this to try a block and turn it off again.
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_intention_now(
+    app: AppHandle,
+    runtime_state: State<'_, IntentionRuntimeState>,
+    intention_id: i64,
+) -> Result<IntentionSession, String> {
+    return runtime_state
+        .stop_intention(&app, intention_id)
+        .await
+        .map_err(|error| error.to_string());
+}
+
 fn build_write_intention_input(
     name: String,
     behavior: WriteIntentionBehaviorParams,

@@ -73,6 +73,7 @@ pub fn run() {
             intentions::commands::start_intention,
             intentions::commands::complete_intention,
             intentions::commands::stop_intention,
+            intentions::commands::stop_intention_now,
             // Shortcuts commands
             shortcuts::commands::get_shortcut_configs,
             // Updater commands

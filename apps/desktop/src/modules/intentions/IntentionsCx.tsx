@@ -204,6 +204,15 @@ export class IntentionsCx {
 		return result;
 	}
 
+	public async stopNow(intentionId: number): Promise<TResult<specta.IntentionSession, string>> {
+		const result = toTuple(await specta.commands.stopIntentionNow(intentionId));
+		const [isOk] = result;
+		if (isOk) {
+			this._removeActiveSession(intentionId);
+		}
+		return result;
+	}
+
 	public async stop(intentionId: number): Promise<TResult<specta.IntentionSession, string>> {
 		const result = toTuple(await specta.commands.stopIntention(intentionId));
 		const [isOk] = result;

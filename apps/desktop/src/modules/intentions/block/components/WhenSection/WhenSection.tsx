@@ -1,170 +1,251 @@
+import { type TValidationStatusValue } from 'feature-form';
 import { useCompute } from 'feature-react/state';
 import React from 'react';
-import { Select } from '@/components';
-import { type specta } from '@/environment';
 import {
-	SettingsGroup,
-	SettingsRow,
-	type TSettingsRowDescriptionVariant
-} from '@/modules/settings';
+	Button,
+	InputGroup,
+	InputGroupInput,
+	InputGroupStepper,
+	PlusIcon,
+	ToggleGroup,
+	ToggleGroupItem,
+	Tooltip,
+	XIcon
+} from '@/components';
+import { specta } from '@/environment';
 import {
+	addTimeOfDayMs,
+	formatTimeInput,
+	isWeekday,
+	parseTimeInput,
+	weekdayMaskFromWeekdays,
+	weekdaysFromWeekdayMask
+} from '@/lib';
+import { SettingsGroup, SettingsRow } from '@/modules/settings';
+import {
+	blockIntentionFormConfig,
 	type BlockIntentionFormCx,
-	type TBlockIntentionConditionFormData,
-	type TBlockIntentionConditionMode
+	type TBlockScheduleFormData
 } from '../../BlockIntentionFormCx';
-import { ConditionDetailRows } from './ConditionDetailRows';
-import { type TConditionRow } from './types';
-import { useConditionRow } from './use-condition-row';
 
 export const WhenSection: React.FC<TWhenSectionProps> = (props) => {
-	const { formCx, isActive = false, isDisabled = false } = props;
-	const hasChangedStartCondition = useCompute(
-		[formCx.$form.fields.conditions, formCx.$form.dirtyFields] as const,
-		([conditions, dirtyFields]) => {
-			if (!dirtyFields.conditions) {
-				return false;
-			}
-
-			const startCondition = conditions.find((condition) => condition.transition === 'start');
-			const defaultStartCondition = formCx.$form.fields.conditions.defaultValue.find(
-				(condition) => condition.transition === 'start'
-			);
-
-			return !areStartConditionsEqual(startCondition, defaultStartCondition);
-		},
-		[formCx]
-	);
-	const shouldShowActiveEditDescriptions =
-		formCx.mode === 'edit' && isActive && hasChangedStartCondition;
+	const { formCx, isDisabled = false } = props;
+	const schedules = useCompute(formCx.$form.fields.schedules, (value) => value ?? [], [formCx]);
+	const schedulesStatus = useCompute(formCx.$form.fields.schedules.status, (status) => status, [
+		formCx
+	]);
 
 	return (
 		<div className="space-y-2.5">
-			<SettingsGroup title="When">
-				<ConditionRowSet
-					transition="start"
-					label="Starts"
-					description={
-						shouldShowActiveEditDescriptions
-							? 'Applies next time this Intention starts.'
-							: undefined
-					}
-					descriptionVariant={shouldShowActiveEditDescriptions ? 'info' : 'default'}
+			{schedules.map((schedule, index) => (
+				<ScheduleBlock
+					key={schedule.id}
 					formCx={formCx}
+					schedule={schedule}
+					index={index}
+					canRemove={schedules.length > 1}
+					errors={getScheduleErrors(schedulesStatus, index)}
 					isDisabled={isDisabled}
 				/>
-			</SettingsGroup>
-
-			<SettingsGroup>
-				<ConditionRowSet transition="end" label="Ends" formCx={formCx} isDisabled={isDisabled} />
-			</SettingsGroup>
+			))}
+			<Button
+				type="button"
+				variant="soft"
+				disabled={isDisabled}
+				onClick={() => formCx.addSchedule()}
+			>
+				<PlusIcon />
+				Add block
+			</Button>
 		</div>
 	);
 };
 
 interface TWhenSectionProps {
 	formCx: BlockIntentionFormCx;
-	isActive?: boolean;
 	isDisabled?: boolean;
 }
 
-function areStartConditionsEqual(
-	a: TBlockIntentionConditionFormData | undefined,
-	b: TBlockIntentionConditionFormData | undefined
-): boolean {
-	if (a == null || b == null) {
-		return a == null && b == null;
-	}
-	if (a.mode !== b.mode) {
-		return false;
-	}
-
-	switch (a.mode) {
-		case 'atTime':
-			return a.dateEpochDays === b.dateEpochDays && a.timeOfDayMs === b.timeOfDayMs;
-		case 'afterDelay':
-		case 'afterDuration':
-			return a.offsetMs === b.offsetMs;
-		case 'repeats':
-			return a.timeOfDayMs === b.timeOfDayMs && a.weekdaysMask === b.weekdaysMask;
-		case 'manual':
-		case 'now':
-			return true;
-	}
-}
-
-const ConditionRowSet: React.FC<TConditionRowSetProps> = (props) => {
-	const { transition, label, description, descriptionVariant, formCx, isDisabled = false } = props;
-	const conditionRow = useConditionRow(formCx, transition);
+const ScheduleBlock: React.FC<TScheduleBlockProps> = (props) => {
+	const { formCx, schedule, index, canRemove, errors, isDisabled = false } = props;
+	const timeError = errors.endTimeOfDayMs ?? errors.startTimeOfDayMs;
 
 	return (
-		<>
-			<ConditionModeRow
-				conditionRow={conditionRow}
-				formCx={formCx}
-				label={label}
-				description={description}
-				descriptionVariant={descriptionVariant}
-				isDisabled={isDisabled}
-			/>
-			<ConditionDetailRows formCx={formCx} conditionRow={conditionRow} isDisabled={isDisabled} />
-		</>
+		<SettingsGroup title={index === 0 ? 'When' : undefined}>
+			<SettingsRow
+				label="Time"
+				description={timeError}
+				descriptionVariant={timeError != null ? 'error' : 'default'}
+				variant="compact"
+				contentClassName="min-w-0 shrink flex-wrap justify-end"
+			>
+				<TimeInput
+					value={schedule.startTimeOfDayMs}
+					onValueChange={(startTimeOfDayMs) => formCx.updateSchedule(index, { startTimeOfDayMs })}
+					ariaLabel="Start time"
+					isInvalid={errors.startTimeOfDayMs != null}
+					isDisabled={isDisabled}
+				/>
+				<span className="text-base-500 text-sm">to</span>
+				<TimeInput
+					value={schedule.endTimeOfDayMs}
+					onValueChange={(endTimeOfDayMs) => formCx.updateSchedule(index, { endTimeOfDayMs })}
+					ariaLabel="End time"
+					isInvalid={errors.endTimeOfDayMs != null}
+					isDisabled={isDisabled}
+				/>
+			</SettingsRow>
+			<SettingsRow
+				label="Days"
+				description={errors.weekdaysMask}
+				descriptionVariant={errors.weekdaysMask != null ? 'error' : 'default'}
+				variant="compact"
+				contentClassName="min-w-0 shrink flex-wrap justify-end"
+			>
+				<WeekdayToggles
+					weekdaysMask={schedule.weekdaysMask}
+					isDisabled={isDisabled}
+					onWeekdaysMaskChange={(weekdaysMask) => formCx.updateSchedule(index, { weekdaysMask })}
+				/>
+				{canRemove && (
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						aria-label="Remove block"
+						disabled={isDisabled}
+						onClick={() => formCx.removeSchedule(index)}
+					>
+						<XIcon />
+					</Button>
+				)}
+			</SettingsRow>
+		</SettingsGroup>
 	);
 };
 
-interface TConditionRowSetProps {
-	transition: specta.IntentionConditionTransition;
-	label: string;
-	description?: React.ReactNode;
-	descriptionVariant?: TSettingsRowDescriptionVariant;
+interface TScheduleBlockProps {
 	formCx: BlockIntentionFormCx;
+	schedule: TBlockScheduleFormData;
+	index: number;
+	canRemove: boolean;
+	errors: TScheduleErrors;
 	isDisabled?: boolean;
 }
 
-const ConditionModeRow: React.FC<TConditionModeRowProps> = (props) => {
-	const {
-		conditionRow: {
-			condition: { mode, transition }
-		},
-		formCx,
-		label,
-		description,
-		descriptionVariant,
-		isDisabled = false
-	} = props;
-	const modeOptions = formCx.getConditionModeOptions(transition);
+const WeekdayToggles: React.FC<TWeekdayTogglesProps> = (props) => {
+	const { weekdaysMask, onWeekdaysMaskChange, isDisabled = false } = props;
+	const selectedWeekdays = React.useMemo(() => {
+		if (weekdaysMask == null) {
+			return blockIntentionFormConfig.weekdayOptions.map((weekday) => weekday.value);
+		}
 
-	const handleModeChange = React.useCallback(
-		(event: React.ChangeEvent<HTMLSelectElement>) => {
-			formCx.setConditionMode(transition, event.target.value as TBlockIntentionConditionMode);
+		return weekdaysFromWeekdayMask(weekdaysMask);
+	}, [weekdaysMask]);
+
+	const handleWeekdaysChange = React.useCallback(
+		(values: string[]) => {
+			const weekdays = values.filter(isWeekday);
+			if (weekdays.length === 0) {
+				return;
+			}
+
+			const everyDay = weekdays.length === blockIntentionFormConfig.weekdayOptions.length;
+			onWeekdaysMaskChange(everyDay ? null : weekdayMaskFromWeekdays(weekdays));
 		},
-		[formCx, transition]
+		[onWeekdaysMaskChange]
 	);
 
-	// MARK: - UI
-
 	return (
-		<SettingsRow
-			label={label}
-			description={description}
-			descriptionVariant={descriptionVariant}
-			variant="compact"
+		<ToggleGroup
+			multiple
+			variant="outline"
+			value={selectedWeekdays}
+			onValueChange={handleWeekdaysChange}
 		>
-			<Select variant="ghost" value={mode} disabled={isDisabled} onChange={handleModeChange}>
-				{modeOptions.map((option) => (
-					<option key={option.value} value={option.value}>
-						{option.label}
-					</option>
-				))}
-			</Select>
-		</SettingsRow>
+			{blockIntentionFormConfig.weekdayOptions.map((weekday) => (
+				<Tooltip key={weekday.value} content={weekday.label}>
+					<ToggleGroupItem value={weekday.value} disabled={isDisabled} aria-label={weekday.label}>
+						<span className="text-sm">{weekday.shortLabel}</span>
+					</ToggleGroupItem>
+				</Tooltip>
+			))}
+		</ToggleGroup>
 	);
 };
 
-interface TConditionModeRowProps {
-	conditionRow: TConditionRow;
-	formCx: BlockIntentionFormCx;
-	label: string;
-	description?: React.ReactNode;
-	descriptionVariant?: TSettingsRowDescriptionVariant;
+interface TWeekdayTogglesProps {
+	weekdaysMask: specta.WeekdayMask | null;
+	onWeekdaysMaskChange: (weekdaysMask: specta.WeekdayMask | null) => void;
 	isDisabled?: boolean;
 }
+
+const TimeInput: React.FC<TTimeInputProps> = (props) => {
+	const { value, onValueChange, ariaLabel, isInvalid = false, isDisabled = false } = props;
+
+	const handleChange = React.useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) => {
+			const timeOfDayMs = parseTimeInput(event.target.value);
+			if (timeOfDayMs == null) {
+				return;
+			}
+
+			onValueChange(timeOfDayMs);
+		},
+		[onValueChange]
+	);
+
+	return (
+		<InputGroup className="w-25">
+			<InputGroupInput
+				type="time"
+				step={stepMs / 1_000}
+				value={formatTimeInput(value)}
+				disabled={isDisabled}
+				onChange={handleChange}
+				aria-label={ariaLabel}
+				aria-invalid={isInvalid}
+			/>
+			<InputGroupStepper
+				onIncrement={() => onValueChange(addTimeOfDayMs(value, stepMs))}
+				onDecrement={() => onValueChange(addTimeOfDayMs(value, -stepMs))}
+				incrementDisabled={isDisabled}
+				decrementDisabled={isDisabled}
+				incrementLabel={`Increase ${ariaLabel}`}
+				decrementLabel={`Decrease ${ariaLabel}`}
+			/>
+		</InputGroup>
+	);
+};
+
+interface TTimeInputProps {
+	value: specta.TimeOnly;
+	onValueChange: (value: specta.TimeOnly) => void;
+	ariaLabel: string;
+	isInvalid?: boolean;
+	isDisabled?: boolean;
+}
+
+type TScheduleErrors = Partial<Record<keyof TBlockScheduleFormData, string>>;
+
+function getScheduleErrors(status: TValidationStatusValue, scheduleIndex: number): TScheduleErrors {
+	const errors: TScheduleErrors = {};
+	if (status.type !== 'invalid') {
+		return errors;
+	}
+
+	for (const error of status.errors) {
+		const [index, key] = error.path ?? [];
+		if (index !== scheduleIndex || typeof key !== 'string') {
+			continue;
+		}
+
+		if (key === 'startTimeOfDayMs' || key === 'endTimeOfDayMs' || key === 'weekdaysMask') {
+			errors[key] ??= error.message;
+		}
+	}
+
+	return errors;
+}
+
+const stepMs = 5 * 60 * 1_000;

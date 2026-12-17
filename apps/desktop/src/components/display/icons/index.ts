@@ -52,6 +52,7 @@ export {
 	SettingsIcon,
 	ShieldCheckIcon,
 	ShieldIcon,
+	SquareIcon,
 	SunIcon,
 	TimerIcon,
 	Trash2Icon,

@@ -74,6 +74,7 @@ export const commands = {
 	startIntention: (intentionId: number) => typedError<IntentionSession, string>(__TAURI_INVOKE("start_intention", { intentionId })),
 	completeIntention: (intentionId: number, endConditionId: number | null) => typedError<IntentionSession, string>(__TAURI_INVOKE("complete_intention", { intentionId, endConditionId })),
 	stopIntention: (intentionId: number) => typedError<IntentionSession, string>(__TAURI_INVOKE("stop_intention", { intentionId })),
+	stopIntentionNow: (intentionId: number) => typedError<IntentionSession, string>(__TAURI_INVOKE("stop_intention_now", { intentionId })),
 	getShortcutConfigs: () => __TAURI_INVOKE<ShortcutActionConfigDto[]>("get_shortcut_configs"),
 	checkForUpdate: () => typedError<UpdateCheckResult, string>(__TAURI_INVOKE("check_for_update")),
 	installUpdate: () => typedError<null, string>(__TAURI_INVOKE("install_update")),

@@ -10,6 +10,7 @@ import {
 	MoreVerticalIcon,
 	PauseIcon,
 	PlayIcon,
+	SquareIcon,
 	Trash2Icon,
 	useToastsCx
 } from '@/components';
@@ -33,9 +34,6 @@ export const IntentionActions: React.FC<TIntentionActionsProps> = (props) => {
 
 	const consumedAutoRunActionRef = React.useRef<string | null>(null);
 
-	const manualStartCondition = cx.intention.conditions.find(
-		(condition) => condition.transition === 'start' && condition.rule.type === 'manual'
-	);
 	const manualEndCondition = cx.intention.conditions.find(
 		(condition) => condition.transition === 'end' && condition.rule.type === 'manual'
 	);
@@ -63,59 +61,60 @@ export const IntentionActions: React.FC<TIntentionActionsProps> = (props) => {
 		pendingPauseAction != null ||
 		isDeletePending ||
 		isEndEarlyPending;
-	const shouldShowSessionAction =
-		isActive || (!isPaused && manualStartCondition != null && !hasUnsavedChanges);
 
 	// MARK: - Actions
 
-	const handleSessionAction = React.useCallback(async () => {
+	const handleRunToggle = React.useCallback(async () => {
 		if (isActive) {
-			if (manualEndCondition == null) {
-				endEarly();
-				return;
-			}
-
 			setPendingSessionAction('end');
-			const [isSessionOk, sessionErr] = await intentionsCx.complete(
-				cx.intention.id,
-				manualEndCondition.id
-			);
+			const [isSessionOk, sessionErr] = await intentionsCx.stopNow(cx.intention.id);
 			setPendingSessionAction(null);
-
 			if (!isSessionOk) {
 				toastsCx.add({
 					type: 'error',
-					title: 'Could not end Intention',
+					title: 'Could not stop Intention',
 					description: sessionErr
 				});
 			}
 			return;
 		}
 
-		if (manualStartCondition == null) {
+		setPendingSessionAction('start');
+		const [isSessionOk, sessionErr] = await intentionsCx.start(cx.intention.id);
+		setPendingSessionAction(null);
+		if (!isSessionOk) {
+			toastsCx.add({
+				type: 'error',
+				title: 'Could not start Intention',
+				description: sessionErr
+			});
+		}
+	}, [cx.intention.id, intentionsCx, isActive, toastsCx]);
+
+	const handleSessionAction = React.useCallback(async () => {
+		if (!isActive) {
+			return;
+		}
+		if (manualEndCondition == null) {
+			endEarly();
 			return;
 		}
 
-		setPendingSessionAction('start');
-		const [isSessionOk, sessionErr] = await intentionsCx.start(cx.intention.id);
+		setPendingSessionAction('end');
+		const [isSessionOk, sessionErr] = await intentionsCx.complete(
+			cx.intention.id,
+			manualEndCondition.id
+		);
 		setPendingSessionAction(null);
 
 		if (!isSessionOk) {
 			toastsCx.add({
 				type: 'error',
-				title: 'Could not begin Intention',
+				title: 'Could not end Intention',
 				description: sessionErr
 			});
 		}
-	}, [
-		cx.intention.id,
-		endEarly,
-		intentionsCx,
-		isActive,
-		manualStartCondition,
-		manualEndCondition,
-		toastsCx
-	]);
+	}, [cx.intention.id, endEarly, intentionsCx, isActive, manualEndCondition, toastsCx]);
 
 	const handlePauseAction = React.useCallback(async () => {
 		const nextAction = isPaused ? 'resume' : 'pause';
@@ -193,16 +192,15 @@ export const IntentionActions: React.FC<TIntentionActionsProps> = (props) => {
 	return (
 		<>
 			{editActions}
-			{shouldShowSessionAction && (
-				<Button
-					type="button"
-					variant={isActive ? 'default' : 'primary'}
-					disabled={isDisabled || isPending}
-					onClick={handleSessionAction}
-				>
-					{isActive ? (manualEndCondition != null ? 'End' : 'End early') : 'Begin'}
-				</Button>
-			)}
+			<Button
+				type="button"
+				variant={isActive ? 'default' : 'primary'}
+				disabled={isDisabled || isPending}
+				onClick={() => void handleRunToggle()}
+			>
+				{isActive ? <SquareIcon /> : <PlayIcon />}
+				{isActive ? 'Stop' : 'Start'}
+			</Button>
 			<DropMenu>
 				<DropMenuTrigger
 					render={

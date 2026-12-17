@@ -71,7 +71,7 @@ function RouteComponent() {
 
 		toastsCx.add({
 			type: 'success',
-			title: cx.shouldStartNow() ? 'Created and began Intention' : 'Created Intention'
+			title: 'Created Intention'
 		});
 
 		void navigate({

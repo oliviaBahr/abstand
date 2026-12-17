@@ -8,18 +8,7 @@ import {
 import { createState } from 'feature-state';
 import * as z from 'zod';
 import { type specta } from '@/environment';
-import {
-	getCurrentDateEpochDays,
-	getLocalDateEpochDays,
-	getLocalDateTime,
-	getLocalTimeOfDayMs,
-	isDateEpochDays,
-	isTimeOfDayMs,
-	isWeekdayMask,
-	timeOnlyFromMs,
-	weekdayMaskFromWeekdays,
-	type TWeekday
-} from '@/lib';
+import { isTimeOfDayMs, isWeekdayMask, timeOnlyFromMs, type TWeekday } from '@/lib';
 import { getCatalogItemKey, type TCatalogItem } from '@/modules/catalog';
 
 export class BlockIntentionFormCx {
@@ -29,11 +18,7 @@ export class BlockIntentionFormCx {
 	public readonly $resetRevision = createState(0);
 
 	constructor(options: TBlockIntentionFormCxOptions = {}) {
-		const {
-			mode = 'create',
-			initialData = createDefaultBlockIntentionFormData(),
-			validationContext: validationContextInput = null
-		} = options;
+		const { mode = 'create', initialData = createDefaultBlockIntentionFormData() } = options;
 		this.mode = mode;
 		this.$form = createForm<TBlockIntentionFormData>({
 			fields: {
@@ -82,9 +67,9 @@ export class BlockIntentionFormCx {
 							)} or less`
 						)
 				},
-				conditions: {
-					defaultValue: initialData.conditions.map((condition) => ({ ...condition })),
-					validator: createConditionsValidator(mode, validationContextInput)
+				schedules: {
+					defaultValue: initialData.schedules.map((schedule) => ({ ...schedule })),
+					validator: createSchedulesValidator()
 				}
 			},
 			validator: blockIntentionFormValidator,
@@ -121,8 +106,8 @@ export class BlockIntentionFormCx {
 		this.$form.fields.exceptionTargets.defaultValue = [...formData.exceptionTargets];
 		this.$form.fields.enforcementMode.defaultValue = formData.enforcementMode;
 		this.$form.fields.balancedDelayMs.defaultValue = formData.balancedDelayMs;
-		this.$form.fields.conditions.defaultValue = formData.conditions.map((condition) => ({
-			...condition
+		this.$form.fields.schedules.defaultValue = formData.schedules.map((schedule) => ({
+			...schedule
 		}));
 
 		this.$form.reset();
@@ -130,109 +115,34 @@ export class BlockIntentionFormCx {
 		this.$resetRevision.set((revision) => revision + 1);
 	}
 
-	public getCondition(
-		transition: specta.IntentionConditionTransition
-	): TBlockIntentionConditionFormData | null {
-		return (
-			this.$form.fields.conditions
-				.get()
-				?.find((condition) => condition.transition === transition) ?? null
+	public updateSchedule(index: number, update: Partial<TBlockScheduleFormData>): void {
+		const schedules = this.$form.fields.schedules.get() ?? [];
+		const current = schedules[index];
+		if (current == null) {
+			return;
+		}
+
+		this.$form.fields.schedules.set(
+			schedules.map((schedule, scheduleIndex) => {
+				return scheduleIndex === index ? { ...schedule, ...update } : schedule;
+			})
 		);
 	}
 
-	public upsertCondition(nextCondition: TBlockIntentionConditionFormData): void {
-		const conditions = this.$form.fields.conditions.get() ?? [];
-		const nextConditions = conditions.filter(
-			(condition) => condition.transition !== nextCondition.transition
+	public addSchedule(): void {
+		const schedules = this.$form.fields.schedules.get() ?? [];
+		this.$form.fields.schedules.set([...schedules, createDefaultBlockSchedule()]);
+	}
+
+	public removeSchedule(index: number): void {
+		const schedules = this.$form.fields.schedules.get() ?? [];
+		if (schedules.length <= 1) {
+			return;
+		}
+
+		this.$form.fields.schedules.set(
+			schedules.filter((_, scheduleIndex) => scheduleIndex !== index)
 		);
-		if (nextCondition.transition === 'start') {
-			this.$form.fields.conditions.set([nextCondition, ...nextConditions]);
-			return;
-		}
-
-		this.$form.fields.conditions.set([...nextConditions, nextCondition]);
-	}
-
-	public updateCondition(
-		transition: specta.IntentionConditionTransition,
-		update: Partial<Omit<TBlockIntentionConditionFormData, 'transition'>>
-	): void {
-		this.upsertCondition({
-			...(this.getCondition(transition) ?? createDefaultBlockIntentionCondition(transition)),
-			...update
-		});
-	}
-
-	public setConditionMode(
-		transition: specta.IntentionConditionTransition,
-		mode: TBlockIntentionConditionMode
-	): void {
-		if (mode !== 'atTime') {
-			this.updateCondition(transition, { mode });
-			return;
-		}
-
-		switch (transition) {
-			case 'start':
-				this.setStartAtTimeMode();
-				return;
-			case 'end':
-				this.setEndAtTimeMode();
-				return;
-		}
-	}
-
-	private setStartAtTimeMode(): void {
-		const condition = this.getCondition('start') ?? createDefaultBlockIntentionCondition('start');
-		const futureDateTime = getDefaultFutureDateTime(15 * 60_000);
-		this.upsertCondition({
-			...condition,
-			mode: 'atTime',
-			dateEpochDays: futureDateTime.dateEpochDays,
-			timeOfDayMs: futureDateTime.timeOfDayMs
-		});
-	}
-
-	private setEndAtTimeMode(): void {
-		const condition = this.getCondition('end') ?? createDefaultBlockIntentionCondition('end');
-
-		const startCondition = this.getCondition('start');
-		if (startCondition?.mode === 'repeats') {
-			const cappedSameDayEndTimeOfDayMs = Math.min(
-				startCondition.timeOfDayMs + 60 * 60_000,
-				24 * 60 * 60_000 - 60_000
-			);
-			this.upsertCondition({
-				...condition,
-				mode: 'atTime',
-				timeOfDayMs: timeOnlyFromMs(cappedSameDayEndTimeOfDayMs)
-			});
-			return;
-		}
-
-		let futureDateTime = getDefaultFutureDateTime(60 * 60_000);
-		if (startCondition?.mode === 'atTime') {
-			const startAt = getLocalDateTime(
-				startCondition.dateEpochDays,
-				startCondition.timeOfDayMs
-			).getTime();
-			futureDateTime = getDefaultFutureDateTime(60 * 60_000, startAt);
-		}
-		if (startCondition?.mode === 'afterDelay') {
-			futureDateTime = getDefaultFutureDateTime(startCondition.offsetMs + 60 * 60_000);
-		}
-		this.upsertCondition({
-			...condition,
-			mode: 'atTime',
-			dateEpochDays: futureDateTime.dateEpochDays,
-			timeOfDayMs: futureDateTime.timeOfDayMs
-		});
-	}
-
-	public getConditionModeOptions(
-		transition: specta.IntentionConditionTransition
-	): readonly TBlockIntentionConditionModeOption[] {
-		return conditionModeOptionsByFormMode[this.mode][transition];
 	}
 
 	public getValidCreateIntentionParams(): specta.CreateIntentionParams | null {
@@ -241,8 +151,6 @@ export class BlockIntentionFormCx {
 			return null;
 		}
 
-		const startCondition =
-			formData.conditions.find((condition) => condition.transition === 'start') ?? null;
 		const targetActions = getTargetActionsForScope(formData.scope);
 		return {
 			name: formData.name.trim(),
@@ -263,73 +171,25 @@ export class BlockIntentionFormCx {
 							]
 						: []
 			},
-			conditions: formData.conditions.map((condition): specta.WriteIntentionConditionParams => {
-				switch (condition.mode) {
-					case 'manual': {
-						return {
-							transition: condition.transition,
-							rule: { type: 'manual' }
-						};
-					}
-					case 'now': {
-						// Note: "Start now" is an immediate action; manual is the reusable persisted trigger
-						return {
-							transition: condition.transition,
-							rule: { type: 'manual' }
-						};
-					}
-					case 'afterDelay': {
-						const date = new Date(Date.now() + condition.offsetMs);
-						return {
-							transition: condition.transition,
-							rule: {
-								type: 'dateTime',
-								dateEpochDays: getLocalDateEpochDays(date),
-								timeOfDayMs: getLocalTimeOfDayMs(date)
-							}
-						};
-					}
-					case 'afterDuration': {
-						return {
-							transition: condition.transition,
-							rule: {
-								type: 'afterTransition',
-								anchorTransition: 'start',
-								offsetMs: condition.offsetMs
-							}
-						};
-					}
-					case 'atTime': {
-						if (condition.transition === 'end' && startCondition?.mode === 'repeats') {
-							return {
-								transition: condition.transition,
-								rule: {
-									type: 'schedule',
-									timeOfDayMs: condition.timeOfDayMs,
-									weekdaysMask: startCondition.weekdaysMask
-								}
-							};
+			conditions: formData.schedules.flatMap((schedule): specta.WriteIntentionConditionParams[] => {
+				return [
+					{
+						transition: 'start',
+						rule: {
+							type: 'schedule',
+							timeOfDayMs: schedule.startTimeOfDayMs,
+							weekdaysMask: schedule.weekdaysMask
 						}
-						return {
-							transition: condition.transition,
-							rule: {
-								type: 'dateTime',
-								dateEpochDays: condition.dateEpochDays,
-								timeOfDayMs: condition.timeOfDayMs
-							}
-						};
+					},
+					{
+						transition: 'end',
+						rule: {
+							type: 'schedule',
+							timeOfDayMs: schedule.endTimeOfDayMs,
+							weekdaysMask: schedule.weekdaysMask
+						}
 					}
-					case 'repeats': {
-						return {
-							transition: condition.transition,
-							rule: {
-								type: 'schedule',
-								timeOfDayMs: condition.timeOfDayMs,
-								weekdaysMask: condition.weekdaysMask
-							}
-						};
-					}
-				}
+				];
 			})
 		};
 	}
@@ -350,18 +210,9 @@ export class BlockIntentionFormCx {
 interface TBlockIntentionFormCxOptions {
 	mode?: TBlockIntentionFormMode;
 	initialData?: TBlockIntentionFormData;
-	validationContext?: TBlockIntentionFormValidationContextInput;
 }
 
 export type TBlockIntentionFormMode = 'create' | 'edit';
-
-type TBlockIntentionFormValidationContextInput =
-	TBlockIntentionFormValidationContext | (() => TBlockIntentionFormValidationContext | null) | null;
-
-interface TBlockIntentionFormValidationContext {
-	activeSessionStartedAt?: number;
-	baselineIntention?: specta.Intention;
-}
 
 export interface TBlockIntentionFormData {
 	name: string;
@@ -370,24 +221,14 @@ export interface TBlockIntentionFormData {
 	exceptionTargets: TCatalogItem[];
 	enforcementMode: specta.IntentionEnforcementMode;
 	balancedDelayMs: number;
-	conditions: TBlockIntentionConditionFormData[];
+	schedules: TBlockScheduleFormData[];
 }
 
-export interface TBlockIntentionConditionFormData {
-	transition: specta.IntentionConditionTransition;
-	mode: TBlockIntentionConditionMode;
-	dateEpochDays: specta.DateOnly;
-	timeOfDayMs: specta.TimeOnly;
-	offsetMs: number;
+export interface TBlockScheduleFormData {
+	id: string;
+	startTimeOfDayMs: specta.TimeOnly;
+	endTimeOfDayMs: specta.TimeOnly;
 	weekdaysMask: specta.WeekdayMask | null;
-}
-
-export type TBlockIntentionConditionMode =
-	'now' | 'atTime' | 'afterDelay' | 'afterDuration' | 'repeats' | 'manual';
-
-export interface TBlockIntentionConditionModeOption {
-	value: TBlockIntentionConditionMode;
-	label: string;
 }
 
 export function getFormDataFromIntention(
@@ -407,43 +248,43 @@ export function getFormDataFromIntention(
 			targetActions == null ? [] : getCatalogItemsForAction(block, targetActions.exception),
 		enforcementMode: block.enforcementMode,
 		balancedDelayMs: block.balancedDelayMs,
-		conditions: (['start', 'end'] as const).map((transition) => {
-			const condition =
-				intention.conditions.find((candidate) => candidate.transition === transition) ?? null;
-			if (condition == null) {
-				return createDefaultBlockIntentionCondition(transition);
-			}
-
-			const defaultCondition = createDefaultBlockIntentionCondition(condition.transition);
-			switch (condition.rule.type) {
-				case 'manual':
-					return {
-						...defaultCondition,
-						mode: 'manual'
-					};
-				case 'dateTime':
-					return {
-						...defaultCondition,
-						mode: 'atTime',
-						dateEpochDays: condition.rule.dateEpochDays,
-						timeOfDayMs: condition.rule.timeOfDayMs
-					};
-				case 'afterTransition':
-					return {
-						...defaultCondition,
-						mode: 'afterDuration',
-						offsetMs: condition.rule.offsetMs
-					};
-				case 'schedule':
-					return {
-						...defaultCondition,
-						mode: condition.transition === 'start' ? 'repeats' : 'atTime',
-						timeOfDayMs: condition.rule.timeOfDayMs,
-						weekdaysMask: condition.rule.weekdaysMask
-					};
-			}
-		})
+		schedules: getSchedulesFromIntention(intention)
 	};
+}
+
+function getSchedulesFromIntention(intention: specta.Intention): TBlockScheduleFormData[] {
+	const starts = intention.conditions.filter(
+		(condition) => condition.transition === 'start' && condition.rule.type === 'schedule'
+	);
+	const ends = intention.conditions.filter(
+		(condition) => condition.transition === 'end' && condition.rule.type === 'schedule'
+	);
+	if (starts.length === 0) {
+		return [createDefaultBlockSchedule()];
+	}
+
+	return starts.flatMap((start, index) => {
+		if (start.rule.type !== 'schedule') {
+			return [];
+		}
+
+		const end = ends[index];
+		return [
+			{
+				id: crypto.randomUUID(),
+				startTimeOfDayMs: start.rule.timeOfDayMs,
+				endTimeOfDayMs:
+					end?.rule.type === 'schedule'
+						? end.rule.timeOfDayMs
+						: defaultEndTime(start.rule.timeOfDayMs),
+				weekdaysMask: start.rule.weekdaysMask
+			}
+		];
+	});
+}
+
+function defaultEndTime(startTimeOfDayMs: specta.TimeOnly): specta.TimeOnly {
+	return timeOnlyFromMs(Math.min(startTimeOfDayMs + 60 * 60_000, 24 * 60 * 60_000 - 60_000));
 }
 
 function getCatalogItemsForAction(
@@ -528,83 +369,33 @@ export function createDefaultBlockIntentionFormData(): TBlockIntentionFormData {
 		exceptionTargets: [],
 		enforcementMode: 'balanced',
 		balancedDelayMs: blockIntentionFormConfig.balancedDelay.defaultMs,
-		conditions: [
-			createDefaultBlockIntentionCondition('start'),
-			createDefaultBlockIntentionCondition('end')
-		]
+		schedules: [createDefaultBlockSchedule()]
 	};
 }
 
-export function createDefaultBlockIntentionCondition(
-	transition: specta.IntentionConditionTransition
-): TBlockIntentionConditionFormData {
+export function createDefaultBlockSchedule(): TBlockScheduleFormData {
 	return {
-		transition,
-		mode: transition === 'start' ? 'now' : 'manual',
-		dateEpochDays: getCurrentDateEpochDays(),
-		timeOfDayMs:
-			transition === 'start'
-				? timeOnlyFromMs(9 * 60 * 60 * 1_000)
-				: timeOnlyFromMs(17 * 60 * 60 * 1_000),
-		offsetMs: 30 * 60_000,
+		id: crypto.randomUUID(),
+		startTimeOfDayMs: timeOnlyFromMs(9 * 60 * 60 * 1_000),
+		endTimeOfDayMs: timeOnlyFromMs(17 * 60 * 60 * 1_000),
 		weekdaysMask: null
 	};
 }
 
-function getDefaultFutureDateTime(offsetMs: number, baseMs = Date.now()): TDefaultFutureDateTime {
-	const futureMs = baseMs + offsetMs;
-	const stepMs = 5 * 60_000;
-	const roundedFutureMs = Math.ceil(futureMs / stepMs) * stepMs;
-	const date = new Date(roundedFutureMs);
-
-	return {
-		dateEpochDays: getLocalDateEpochDays(date),
-		timeOfDayMs: getLocalTimeOfDayMs(date)
-	};
-}
-
-interface TDefaultFutureDateTime {
-	dateEpochDays: specta.DateOnly;
-	timeOfDayMs: specta.TimeOnly;
-}
-
 // MARK: - Validation
 
-function createConditionsValidator(
-	mode: TBlockIntentionFormMode,
-	validationContextInput: TBlockIntentionFormValidationContextInput
-) {
+function createSchedulesValidator() {
+	const timeOfDay = z.custom<specta.TimeOnly>(
+		(value) => typeof value === 'number' && isTimeOfDayMs(value),
+		'Enter a valid time'
+	);
+
 	return z
 		.array(
 			z.object({
-				transition: z.enum(['start', 'end']),
-				mode: z.enum(['now', 'atTime', 'afterDelay', 'afterDuration', 'repeats', 'manual']),
-				dateEpochDays: z
-					.custom<specta.DateOnly>(
-						(value) => typeof value === 'number' && isDateEpochDays(value),
-						'Enter a valid date'
-					)
-					.refine(
-						(dateEpochDays) =>
-							dateEpochDays <=
-							getLocalDateEpochDays(
-								new Date(Date.now() + blockIntentionFormConfig.conditionDuration.maxMs)
-							),
-						'Choose a date within 5 years'
-					),
-				timeOfDayMs: z.custom<specta.TimeOnly>(
-					(value) => typeof value === 'number' && isTimeOfDayMs(value),
-					'Enter a valid time'
-				),
-				offsetMs: z
-					.number()
-					.int()
-					.min(blockIntentionFormConfig.conditionDuration.minMs, 'Choose at least 1 minute')
-					.max(blockIntentionFormConfig.conditionDuration.maxMs, 'Choose a duration up to 5 years')
-					.refine(
-						(offsetMs) => offsetMs % blockIntentionFormConfig.conditionDuration.stepMs === 0,
-						'Use whole minutes'
-					),
+				id: z.string().min(1),
+				startTimeOfDayMs: timeOfDay,
+				endTimeOfDayMs: timeOfDay,
 				weekdaysMask: z
 					.custom<specta.WeekdayMask>(
 						(value) => typeof value === 'number' && isWeekdayMask(value),
@@ -613,123 +404,18 @@ function createConditionsValidator(
 					.nullable()
 			})
 		)
-		.superRefine((conditions, ctx) => {
-			const now = Date.now();
-			const startConditionIndex = conditions.findIndex(
-				(condition) => condition.transition === 'start'
-			);
-			const endConditionIndex = conditions.findIndex((condition) => condition.transition === 'end');
-			const startCondition = conditions[startConditionIndex] ?? null;
-			const endCondition = conditions[endConditionIndex] ?? null;
-
-			if (startCondition == null) {
-				ctx.addIssue({ code: 'custom', message: 'Add a start condition' });
-			}
-			if (endCondition == null) {
-				ctx.addIssue({ code: 'custom', message: 'Add an end condition' });
-			}
-			if (startCondition == null || endCondition == null) {
-				return;
-			}
-
-			const startAt =
-				startCondition.mode === 'atTime'
-					? getLocalDateTime(startCondition.dateEpochDays, startCondition.timeOfDayMs).getTime()
-					: null;
-			const isRepeatingScheduleEnd =
-				startCondition.mode === 'repeats' && endCondition.mode === 'atTime';
-			const endAt =
-				endCondition.mode === 'atTime' && !isRepeatingScheduleEnd
-					? getLocalDateTime(endCondition.dateEpochDays, endCondition.timeOfDayMs).getTime()
-					: null;
-
-			const { activeSessionStartedAt, baselineIntention } =
-				resolveValidationContext(validationContextInput);
-			const isActive = activeSessionStartedAt != null;
-
-			const baselineStartAt = getBaselineDateTimeConditionAt(baselineIntention, 'start');
-			const hasStartAtChanged = startAt !== baselineStartAt;
-
-			// Note: Active sessions may keep historical one-shot starts, but changed values must be future
-			if (startAt != null && startAt <= now && (!isActive || hasStartAtChanged)) {
-				ctx.addIssue({
-					code: 'custom',
-					path: [startConditionIndex, 'timeOfDayMs'],
-					message: 'Choose a future time'
-				});
-			}
-			if (endCondition.mode !== 'atTime') {
-				return;
-			}
-
-			if (isRepeatingScheduleEnd) {
-				// Note: Schedule ends inherit the start weekdays and only compare time-of-day
-				if (endCondition.timeOfDayMs <= startCondition.timeOfDayMs) {
+		.min(1, 'Add a block')
+		.superRefine((schedules, ctx) => {
+			schedules.forEach((schedule, index) => {
+				if (schedule.endTimeOfDayMs <= schedule.startTimeOfDayMs) {
 					ctx.addIssue({
 						code: 'custom',
-						path: [endConditionIndex, 'timeOfDayMs'],
+						path: [index, 'endTimeOfDayMs'],
 						message: 'Choose an end time after the start time'
 					});
 				}
-				return;
-			}
-
-			if (endAt == null) {
-				return;
-			}
-
-			const baselineEndAt = getBaselineDateTimeConditionAt(baselineIntention, 'end');
-			const hasEndAtChanged = endAt !== baselineEndAt;
-
-			// Note: Active sessions may keep historical one-shot ends, but changed values must be future
-			if (endAt <= now && (!isActive || hasEndAtChanged)) {
-				ctx.addIssue({
-					code: 'custom',
-					path: [endConditionIndex, 'timeOfDayMs'],
-					message: 'Choose a future time'
-				});
-			}
-			if (
-				mode === 'create' &&
-				startCondition.mode === 'afterDelay' &&
-				endAt <= now + startCondition.offsetMs
-			) {
-				ctx.addIssue({
-					code: 'custom',
-					path: [endConditionIndex, 'timeOfDayMs'],
-					message: 'Choose an end time after the start time'
-				});
-			}
-			if (startAt != null && endAt <= startAt) {
-				ctx.addIssue({
-					code: 'custom',
-					path: [endConditionIndex, 'timeOfDayMs'],
-					message: 'Choose an end time after the start time'
-				});
-			}
+			});
 		});
-}
-
-function getBaselineDateTimeConditionAt(
-	intention: specta.Intention | undefined,
-	transition: specta.IntentionConditionTransition
-): number | null {
-	const condition = intention?.conditions.find((condition) => condition.transition === transition);
-	if (condition?.rule.type !== 'dateTime') {
-		return null;
-	}
-
-	return condition.rule.triggerAt;
-}
-
-function resolveValidationContext(
-	input: TBlockIntentionFormValidationContextInput
-): TBlockIntentionFormValidationContext {
-	if (typeof input === 'function') {
-		return input() ?? {};
-	}
-
-	return input ?? {};
 }
 
 const blockIntentionFormValidator = {
@@ -788,11 +474,6 @@ export const blockIntentionFormConfig = {
 		maxMs: 120_000,
 		stepMs: 5_000
 	},
-	conditionDuration: {
-		minMs: 60_000,
-		maxMs: 5 * 365 * 24 * 60 * 60_000,
-		stepMs: 60_000
-	},
 	weekdayOptions: [
 		{ value: 'mon', shortLabel: 'M', label: 'Monday' },
 		{ value: 'tue', shortLabel: 'T', label: 'Tuesday' },
@@ -801,8 +482,7 @@ export const blockIntentionFormConfig = {
 		{ value: 'fri', shortLabel: 'F', label: 'Friday' },
 		{ value: 'sat', shortLabel: 'S', label: 'Saturday' },
 		{ value: 'sun', shortLabel: 'S', label: 'Sunday' }
-	] satisfies TWeekdayOption[],
-	defaultSelectedWeekdaysMask: weekdayMaskFromWeekdays(['mon', 'tue', 'wed', 'thu', 'fri'])
+	] satisfies TWeekdayOption[]
 } as const;
 
 interface TWeekdayOption {
@@ -810,38 +490,6 @@ interface TWeekdayOption {
 	shortLabel: string;
 	label: string;
 }
-
-const conditionModeOptionsByFormMode = {
-	create: {
-		start: [
-			{ value: 'now', label: 'Start now' },
-			{ value: 'atTime', label: 'At time' },
-			{ value: 'afterDelay', label: 'After delay' },
-			{ value: 'repeats', label: 'Repeats' },
-			{ value: 'manual', label: 'Manually' }
-		],
-		end: [
-			{ value: 'afterDuration', label: 'After duration' },
-			{ value: 'atTime', label: 'At time' },
-			{ value: 'manual', label: 'Manually' }
-		]
-	},
-	edit: {
-		start: [
-			{ value: 'atTime', label: 'At time' },
-			{ value: 'repeats', label: 'Repeats' },
-			{ value: 'manual', label: 'Manually' }
-		],
-		end: [
-			{ value: 'afterDuration', label: 'After duration' },
-			{ value: 'atTime', label: 'At time' },
-			{ value: 'manual', label: 'Manually' }
-		]
-	}
-} as const satisfies Record<
-	TBlockIntentionFormMode,
-	Record<specta.IntentionConditionTransition, readonly TBlockIntentionConditionModeOption[]>
->;
 
 function formatBalancedDelayMs(delayMs: number): string {
 	const seconds = delayMs / 1_000;
